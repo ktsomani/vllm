@@ -6,11 +6,12 @@ It drives vLLM's real `Scheduler`, `KVCacheManager`, `BlockPool` and connectors 
 
 ## What it has found
 
-About 26,000 seeds against vLLM `main` at `82a2e12f8`:
+Main findings so far. Most of the hunting was about 26,000 seeds against vLLM `main` at `82a2e12f8`. The `SimpleCPUOffloadConnector` bug came from an extended version of the fuzzer that is not in this repository yet.
 
 | Finding | Status |
 | --- | --- |
 | `MultiConnector` offloads KV from another connector's failed synchronous load, and later requests load it | Reported as [#76249](https://github.com/vllm-project/vllm/issues/76249), also reproduced on Linux at `b9f8d1d50` |
+| Lazy `SimpleCPUOffloadConnector` copies blocks forever on an idle engine | Reported as [#76426](https://github.com/vllm-project/vllm/issues/76426), a regression from #74537, reproduced on Linux at `5c87bb10d` |
 | After a full-prompt load, the recomputed last token can read a freed sliding-window block | Already known: [#65550](https://github.com/vllm-project/vllm/issues/65550) |
 | A request whose load failed can block finished loads behind it forever | Overlaps [#65938](https://github.com/vllm-project/vllm/issues/65938) |
 
