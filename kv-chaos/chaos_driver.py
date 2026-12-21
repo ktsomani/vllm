@@ -30,7 +30,7 @@ sys.path[:0] = [p for p in (HERE, os.path.dirname(HERE)) if p not in sys.path]
 os.environ.setdefault("VLLM_TARGET_DEVICE", "cpu")
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 if sys.platform == "win32":
-    import vllm_win_cpu  # noqa: F401  (import shims installed in the venv)
+    import vllm_win_cpu  # noqa: F401  (see windows/setup.ps1)
 
 import fault_connector as fc
 from canary_pool import BAD_TOKEN, DIRTY, ZERO, CanaryPool, TokenStream, Violation
