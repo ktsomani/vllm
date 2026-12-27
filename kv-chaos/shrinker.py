@@ -67,7 +67,7 @@ def _simpler_requests(r):
 
 def _simpler_plans(plan):
     cfg = plan.cfg
-    for name in ("zeroing", "async_scheduling", "swa", "preempt_store"):
+    for name in ("zeroing", "async_scheduling", "swa", "preempt_store", "latency"):
         if getattr(cfg, name):
             smaller = dataclasses.replace(cfg, **{name: False})
             yield dataclasses.replace(plan, cfg=smaller)
@@ -357,6 +357,10 @@ def shrink_to_file(plan: cd.Plan, v: Violation, path: str) -> cd.Plan:
     started, before = time.perf_counter(), len(plan.reqs)
     small = shrink(plan, v.signature)
     final, engine = cd.run_plan(small)
+    if plan.cfg.target not in cd.CONNECTORS:
+        print(f"shrunk {before} -> {len(small.reqs)} requests; no pytest is written")
+        print(cd.report(final, small, engine), flush=True)
+        return small
     name = os.path.splitext(os.path.basename(path))[0].removeprefix("test_")
     text = emit(small, final, engine, name)
     with open(path, "w", encoding="utf-8", newline="\n") as f:

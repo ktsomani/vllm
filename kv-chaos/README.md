@@ -12,10 +12,13 @@ Main findings so far. Most of the hunting was about 26,000 seeds against vLLM `m
 | --- | --- |
 | `MultiConnector` offloads KV from another connector's failed synchronous load, and later requests load it | Reported as [#76249](https://github.com/vllm-project/vllm/issues/76249), also reproduced on Linux at `b9f8d1d50` |
 | Lazy `SimpleCPUOffloadConnector` copies blocks forever on an idle engine | Reported as [#76426](https://github.com/vllm-project/vllm/issues/76426), a regression from #74537, reproduced on Linux at `5c87bb10d` |
+| Aborting a request that shares a failed synchronous load leaves blocks computed from the bad KV in the prefix cache | Reported as [#77916](https://github.com/vllm-project/vllm/issues/77916), reproduced on Linux at `0e94d321` |
+| P2P offload: a late lookup answer is applied to the next round, whose fetch is then never served | Reported as [#78218](https://github.com/vllm-project/vllm/issues/78218), fix proposed in [#78227](https://github.com/vllm-project/vllm/pull/78227), reproduced on Linux at `145e89dc1` |
+| P2P offload: stores that arrive after the decoder's fetch ended stay pinned until the store timeout | Reported on [#75755](https://github.com/vllm-project/vllm/pull/75755#issuecomment-8114093350), reproduced on Linux at `145e89dc1` |
 | After a full-prompt load, the recomputed last token can read a freed sliding-window block | Already known: [#65550](https://github.com/vllm-project/vllm/issues/65550) |
 | A request whose load failed can block finished loads behind it forever | Overlaps [#65938](https://github.com/vllm-project/vllm/issues/65938) |
 
-The last two were found independently, then matched to existing reports. The tests are in [`repros/`](repros). They fail for as long as the bug exists.
+The last two were found independently, then matched to existing reports. The tests are in [`repros/`](repros). They fail for as long as the bug exists, except `test_a_finished_kv_request_id_can_be_reused`, which guards against a wrong fix.
 
 ## How it works
 
@@ -35,6 +38,7 @@ These invariants are checked on every tick, except the last, which is checked on
 | `oracle.py` | The invariants |
 | `chaos_driver.py` | Seeded workloads, the engine loop and the command line |
 | `shrinker.py` | Minimizes a failing run and writes the pytest |
+| `tier_chaos.py` | The multi-tier and P2P offload targets |
 
 ## Setup
 
@@ -64,13 +68,31 @@ python kv-chaos/chaos_driver.py --target-connector nixl --runs 200 --keep-going
 python kv-chaos/chaos_driver.py --target-connector multi --no-swa --seed 300046 --runs 1 --shrink test_repro.py
 ```
 
-Targets are `offloading`, `multi`, `nixl` and `fault` (the built-in connector on its own). The same seed gives the same run on Windows and Linux.
+Scheduler targets are `offloading`, `multi`, `nixl` and `fault` (the built-in connector on its own). The same seed gives the same run on Windows and Linux.
 
 To run the reproducers, add `-p vllm_win_cpu` on Windows:
 
 ```sh
 VLLM_TARGET_DEVICE=cpu python -m pytest kv-chaos/repros
 ```
+
+### Multi-tier and P2P offload
+
+These targets need vLLM `main` at `a2bf3a188` or later, and run natively on Windows.
+
+```sh
+python kv-chaos/chaos_driver.py --target-connector vllm-tiering --steps 120 --runs 300 --keep-going
+python kv-chaos/chaos_driver.py --target-connector vllm-p2p --runs 300 --keep-going
+```
+
+`vllm-tiering` drives the real `TieringOffloadingManager` and CPU primary tier (4 to 12 chunks) over two fault-injecting storage tiers. `vllm-p2p` joins two such engines through the real `P2PSecondaryTierManager`, sessions and ZMQ routing code; only the sockets and NIXL are in-memory.
+
+Every chunk holds a canary of its key. After each manager call the oracle checks that each reference count equals its known readers, that chunks and counters add up, that a ready chunk holds its own key's bytes, and that every key marked as being promoted has a job. Once idle, nothing may be left behind.
+
+- `late-write` ([#61532](https://github.com/vllm-project/vllm/issues/61532)) and `reset-before-handshake` ([#74231](https://github.com/vllm-project/vllm/pull/74231)) are known upstream reports, so expect to see them.
+- Exceptions raised by a tier hook end the run without a finding, because the tier contract forbids them. `--plant contract` reports them.
+- `--shrink` minimizes these targets' plans, but cannot write their pytest yet. The repros were written by hand from the shrunk plans.
+- Five planted bugs are caught within 200 seeds: `--plant keep-pins`, `publish-failed`, `forget-nothing`, `free-early` and `sticky-hit`.
 
 ## Does the oracle work?
 

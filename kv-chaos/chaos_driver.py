@@ -33,6 +33,7 @@ if sys.platform == "win32":
     import vllm_win_cpu  # noqa: F401  (see windows/setup.ps1)
 
 import fault_connector as fc
+import tier_chaos
 from canary_pool import BAD_TOKEN, DIRTY, ZERO, CanaryPool, TokenStream, Violation
 from oracle import Oracle
 
@@ -55,7 +56,8 @@ from vllm.v1.outputs import KVConnectorOutput, ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 
 logging.disable(logging.CRITICAL)
-TARGETS = ("offloading", "fault", "multi", "nixl")
+CONNECTORS = ("offloading", "fault", "multi", "nixl")
+TARGETS = (*CONNECTORS, *tier_chaos.TARGETS)
 BLOCK_SIZE = 4
 SWA_WINDOW = 8
 
@@ -73,6 +75,7 @@ class Config:
     cpu_chunks: int = 12
     preempt_store: bool = False
     plant: str = ""
+    latency: int = 0  # ticks a message between P2P engines takes
 
 
 @dataclasses.dataclass
@@ -86,12 +89,16 @@ class Plan:
 
 def fits(plan: Plan) -> bool:
     """Every request can run alone: a stuck one is then never just too large."""
+    if plan.cfg.target in tier_chaos.TARGETS:
+        return plan.cfg.num_blocks > 0
     groups = 2 if plan.cfg.swa else 1
     longest = max(len(r.prompt) + r.max_tokens for r in plan.reqs)
     return groups * -(-longest // BLOCK_SIZE) <= plan.cfg.num_blocks - 2
 
 
 def make_plan(seed: int, cfg: Config, steps: int) -> Plan:
+    if cfg.target in tier_chaos.TARGETS:
+        return tier_chaos.make_plan(Plan, seed, cfg, steps)
     rng = random.Random(seed)
     # Any single request must fit an otherwise empty pool.
     max_len = (cfg.num_blocks - 2) // (2 if cfg.swa else 1) * BLOCK_SIZE
@@ -157,7 +164,7 @@ def connector_config(cfg: Config) -> dict:
     children = {"connectors": [offload | both, fault | both]}
     multi = {"kv_connector": "MultiConnector", "kv_connector_extra_config": children}
     nixl = {"kv_connector": "NixlConnector"}
-    return dict(zip(TARGETS, (offload, fault, multi, nixl)))[cfg.target] | both
+    return dict(zip(CONNECTORS, (offload, fault, multi, nixl)))[cfg.target] | both
 
 
 _configs: dict[str, object] = {}
@@ -430,6 +437,8 @@ class Engine:
 
 
 def run_plan(plan: Plan) -> tuple[Violation | None, Engine]:
+    if plan.cfg.target in tier_chaos.TARGETS:
+        return tier_chaos.run_plan(plan)
     engine = Engine(plan)
     try:
         return engine.run(), engine
@@ -438,6 +447,8 @@ def run_plan(plan: Plan) -> tuple[Violation | None, Engine]:
 
 
 def report(v: Violation, plan: Plan, engine: Engine) -> str:
+    if plan.cfg.target in tier_chaos.TARGETS:
+        return tier_chaos.report(v, plan, engine)
     bid, rid = v.where.get("block"), v.where.get("rid")
     lines = [
         f"VIOLATION inv={v.inv} [{v.tag}]\n  {v.msg}",
@@ -454,6 +465,8 @@ def report(v: Violation, plan: Plan, engine: Engine) -> str:
 
 def vary(cfg: Config, seed: int, args) -> Config:
     """Unless pinned on the command line, let the seed pick the mode."""
+    if cfg.target in tier_chaos.TARGETS:
+        return tier_chaos.vary(cfg, seed)
     rng = random.Random(seed ^ 0x5EED)
     modes = {"async_scheduling": rng.random() < 0.5, "swa": rng.random() < 0.5}
     pinned = {name: getattr(args, name) for name in modes}
